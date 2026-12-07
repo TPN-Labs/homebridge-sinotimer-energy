@@ -1,0 +1,146 @@
+{
+  "pluginAlias": "SinotimerEnergy",
+  "pluginType": "platform",
+  "singular": true,
+  "headerDisplay": "Exposes SINOTIMER SVP-688W breakers to Apple Home over **Matter**, with live power and energy. Run this plugin as a **child bridge with Matter on** and pair that bridge's Matter code in the Home app.",
+  "footerDisplay": "Get the device id and local key with `npx @tuyapi/cli wizard` or tinytuya (`python -m tinytuya wizard`). Give the breaker a fixed IP in your router.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "devices": {
+        "title": "Breakers",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "title": "Name",
+              "type": "string",
+              "default": "Breaker",
+              "required": true
+            },
+            "id": {
+              "title": "Tuya device id",
+              "type": "string",
+              "required": true
+            },
+            "key": {
+              "title": "Local key",
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 16,
+              "required": true
+            },
+            "ip": {
+              "title": "IP address",
+              "type": "string",
+              "format": "ipv4",
+              "required": true
+            },
+            "protocolVersion": {
+              "title": "Tuya protocol version",
+              "type": "string",
+              "default": "3.5",
+              "oneOf": [
+                { "title": "3.5 (SVP-688W)", "enum": ["3.5"] },
+                { "title": "3.4", "enum": ["3.4"] },
+                { "title": "3.3", "enum": ["3.3"] },
+                { "title": "3.1", "enum": ["3.1"] }
+              ]
+            },
+            "allowTurnOff": {
+              "title": "Allow turning the breaker off from Apple Home",
+              "description": "Turn this off if the breaker feeds your router or the Homebridge server: a scene or 'turn off everything' would cut their power.",
+              "type": "boolean",
+              "default": true
+            },
+            "exposeTemperature": {
+              "title": "Show the breaker's internal temperature as a sensor",
+              "type": "boolean",
+              "default": false
+            },
+            "pollInterval": {
+              "title": "Status read every (seconds)",
+              "type": "integer",
+              "default": 10,
+              "minimum": 2,
+              "maximum": 300
+            },
+            "powerScale": {
+              "title": "Power unit in the phase datapoint",
+              "type": "string",
+              "default": "auto",
+              "oneOf": [
+                { "title": "Detect (voltage x current check)", "enum": ["auto"] },
+                { "title": "0.1 W (SVP-688W data model)", "enum": ["0.1"] },
+                { "title": "1 W", "enum": ["1"] }
+              ]
+            },
+            "energyScale": {
+              "title": "kWh per unit of the energy datapoint",
+              "type": "number",
+              "default": 0.01
+            },
+            "port": {
+              "title": "Port",
+              "type": "integer",
+              "default": 6668
+            },
+            "model": {
+              "title": "Model shown in Apple Home",
+              "type": "string",
+              "default": "SVP-688W"
+            },
+            "dps": {
+              "title": "Datapoint numbers (only for other breakers)",
+              "type": "object",
+              "properties": {
+                "switch": { "title": "Switch", "type": "integer", "placeholder": 16 },
+                "phase": { "title": "Phase A (raw V/I/P)", "type": "integer", "placeholder": 6 },
+                "energy": { "title": "Total energy", "type": "integer", "placeholder": 1 },
+                "temperature": { "title": "Temperature", "type": "integer", "placeholder": 47 },
+                "leakage": { "title": "Leakage current", "type": "integer", "placeholder": 15 },
+                "fault": { "title": "Fault bitmap", "type": "integer", "placeholder": 9 }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "layout": [
+    {
+      "key": "devices",
+      "type": "array",
+      "orderable": false,
+      "buttonText": "Add breaker",
+      "items": [
+        "devices[].name",
+        "devices[].id",
+        "devices[].key",
+        "devices[].ip",
+        "devices[].protocolVersion",
+        "devices[].allowTurnOff",
+        "devices[].exposeTemperature",
+        {
+          "type": "fieldset",
+          "title": "Advanced",
+          "expandable": true,
+          "items": [
+            "devices[].pollInterval",
+            "devices[].powerScale",
+            "devices[].energyScale",
+            "devices[].port",
+            "devices[].model",
+            "devices[].dps.switch",
+            "devices[].dps.phase",
+            "devices[].dps.energy",
+            "devices[].dps.temperature",
+            "devices[].dps.leakage",
+            "devices[].dps.fault"
+          ]
+        }
+      ]
+    }
+  ]
+}
