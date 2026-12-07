@@ -61,13 +61,22 @@ export class SinotimerEnergyPlatform {
 
     const devices: DeviceConfig[] = [];
     const seen = new Set<string>();
+    /** Every configured id, valid entry or not: their accessories are not removed. */
+    const configuredIds = new Set<string>();
     const entries: unknown[] = Array.isArray(this.config.devices) ? this.config.devices : [];
     entries.forEach((raw, index) => {
-      const { device, errors } = normalizeDevice(raw, index);
+      const { device, id, errors } = normalizeDevice(raw, index);
       for (const error of errors) {
         this.log.error(error);
       }
+      if (id) {
+        configuredIds.add(id);
+      }
       if (!device) {
+        if (id && this.cached.has(matter.uuid.generate(`${PLUGIN_NAME}:${id}`))) {
+          // A typo must not unpair the breaker or drop its energy total: keep it, unconnected.
+          this.log.warn(`Device ${id} is kept in Apple Home but not connected until its settings are fixed.`);
+        }
         return;
       }
       if (seen.has(device.id)) {
@@ -86,7 +95,7 @@ export class SinotimerEnergyPlatform {
       return new Breaker({ api, log: this.log, device, cached: this.cached.get(uuid), ...this.testing });
     });
 
-    const keep = new Set(this.breakers.map((b) => b.uuid));
+    const keep = new Set([...configuredIds].map((id) => matter.uuid.generate(`${PLUGIN_NAME}:${id}`)));
     const stale = [...this.cached.values()].filter((a) => !keep.has(a.UUID));
     if (stale.length) {
       this.log.info(`Removing ${stale.length} accessory(ies) no longer in the config.`);

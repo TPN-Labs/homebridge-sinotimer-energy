@@ -183,6 +183,16 @@ test('offline clears the readings; stale accessories are removed', async () => {
   stopAll(platform);
 });
 
+test('a mistyped key keeps the paired accessory and its energy, without connecting', async () => {
+  const uuid = 'uuid:homebridge-sinotimer-energy:bf0123456789abcdefgh';
+  const cached = { UUID: uuid, context: { energy: { offset: 7, lastDevice: 1, integrated: 0, reported: 8 } } } as unknown as MatterAccessory;
+  const { api, platform, links } = await launch(config([{ ...device, key: 'too-short' }]), [cached]);
+  assert.deepEqual(api.unregistered, [], 'the cached breaker is still configured: not removed');
+  assert.equal(api.registered.length, 0);
+  assert.equal(links.length, 0, 'no connection until the key is fixed');
+  stopAll(platform);
+});
+
 test('restored energy state keeps the total going up', async () => {
   const uuid = 'uuid:homebridge-sinotimer-energy:bf0123456789abcdefgh';
   const cached = {

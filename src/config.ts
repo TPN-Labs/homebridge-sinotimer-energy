@@ -30,6 +30,8 @@ export interface DeviceConfig {
 
 export interface NormalizeResult {
   device: DeviceConfig | null;
+  /** The configured device id, also when the entry has errors ('' if there is none). */
+  id: string;
   errors: string[];
 }
 
@@ -44,7 +46,7 @@ export function normalizeDevice(input: unknown, index: number): NormalizeResult 
   const errors: string[] = [];
   const where = `devices[${index}]`;
   if (!input || typeof input !== 'object') {
-    return { device: null, errors: [`${where} is not an object`] };
+    return { device: null, id: '', errors: [`${where} is not an object`] };
   }
   const raw = input as Record<string, unknown>;
   const id = str(raw.id);
@@ -92,7 +94,7 @@ export function normalizeDevice(input: unknown, index: number): NormalizeResult 
   }
 
   if (errors.length || !isProtocolVersion(version)) {
-    return { device: null, errors };
+    return { device: null, id, errors };
   }
   const device: DeviceConfig = {
     name,
@@ -110,5 +112,5 @@ export function normalizeDevice(input: unknown, index: number): NormalizeResult 
     model: str(raw.model) || DEVICE_DEFAULTS.model,
     dps,
   };
-  return { device, errors };
+  return { device, id, errors };
 }
