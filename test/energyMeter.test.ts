@@ -89,3 +89,15 @@ test('falls back to its own integration when there is no counter', () => {
   m.observePower(3600, s(10)); // 3600 W for 10 s = 10 Wh
   assert.equal(m.cumulative(), 10_000);
 });
+
+test('a stale reading is held for at most maxGapMs, however many periods pass', () => {
+  const m = new EnergyMeter(); // maxGapMs 120 s
+  m.observePower(1000, s(0)); // one 1 kW reading, then silence
+  let total = 0;
+  for (let t = 60; t <= 600; t += 60) {
+    total += m.takePeriod(s(t))?.energy ?? 0;
+  }
+  assert.equal(total, 33333, '1 kW held for 120 s = 33.333 Wh, not 10 minutes');
+  m.observePower(1000, s(660)); // the next real reading must not bridge the silence either
+  assert.equal(m.takePeriod(s(660))?.energy, 0);
+});

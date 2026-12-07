@@ -30,6 +30,9 @@ export interface EnergyPeriod {
 
 interface Sample {
   watts: number;
+  /** When the breaker measured this power. */
+  measuredAt: number;
+  /** How far it has been integrated: the measurement, or the end of the last period it was held into. */
   at: number;
 }
 
@@ -104,11 +107,11 @@ export class EnergyMeter {
     if (this.periodStart === null) {
       this.periodStart = at;
     }
-    const last = this.#bridgeable(at);
-    if (last) {
+    const last = this.lastSample;
+    if (last !== null && at > last.at && at - last.measuredAt <= this.maxGapMs) {
       this.#add(((last.watts + watts) / 2) * ((at - last.at) / HOUR_MS) * 1000);
     }
-    this.lastSample = { watts, at };
+    this.lastSample = { watts, measuredAt: at, at };
   }
 
   /** The device went away: the time until its next reading is not integrated. */
@@ -138,11 +141,15 @@ export class EnergyMeter {
     if (this.periodStart === null) {
       return null;
     }
-    const last = this.#bridgeable(at);
-    if (last) {
-      // Hold the last reading up to the end of the period.
-      this.#add(last.watts * ((at - last.at) / HOUR_MS) * 1000);
-      this.lastSample = { watts: last.watts, at };
+    const last = this.lastSample;
+    if (last !== null) {
+      // Hold the last reading up to the end of the period, but never more than maxGapMs past
+      // the measurement itself: a breaker that went quiet does not keep using power.
+      const holdUntil = Math.min(at, last.measuredAt + this.maxGapMs);
+      if (holdUntil > last.at) {
+        this.#add(last.watts * ((holdUntil - last.at) / HOUR_MS) * 1000);
+        this.lastSample = { ...last, at: holdUntil };
+      }
     }
     const startTimestamp = Math.max(Math.floor(this.periodStart / 1000), MATTER_EPOCH_FLOOR_S);
     const endTimestamp = Math.floor(at / 1000);
@@ -162,12 +169,6 @@ export class EnergyMeter {
       integrated: Math.round(this.integrated),
       reported: this.reported,
     };
-  }
-
-  /** The last sample, if the time from it to `at` can be integrated. */
-  #bridgeable(at: number): Sample | null {
-    const last = this.lastSample;
-    return last !== null && at > last.at && at - last.at <= this.maxGapMs ? last : null;
   }
 
   #add(mWh: number): void {
