@@ -19,6 +19,10 @@ export interface TuyaDevice {
   set(options: { dps: number; set: DpValue }): Promise<unknown>;
   on(event: string, listener: (...args: any[]) => void): unknown;
   removeAllListeners(): unknown;
+  /** tuyapi's TCP socket. */
+  client?: { destroy(): void } | undefined;
+  /** tuyapi's pending connect() promise, settled by it on timeout, error or handshake. */
+  connectPromise?: { reject?: (error: Error) => void } | undefined;
 }
 
 export interface TuyaDeviceOptions {
@@ -44,6 +48,8 @@ export interface LinkOptions {
   name: string;
   /** Makes the tuyapi device (tests). */
   factory?: (opts: TuyaDeviceOptions) => TuyaDevice;
+  /** How long a connection may take to finish the Tuya handshake (tests). */
+  handshakeTimeoutMs?: number;
 }
 
 /** What a breaker needs from its device connection. */
@@ -73,6 +79,7 @@ interface LinkEvents {
 export class TuyaLink extends EventEmitter<LinkEvents> implements Link {
   readonly options: Pick<LinkOptions, 'id' | 'key' | 'ip' | 'port' | 'version'>;
   readonly pollMs: number;
+  readonly handshakeTimeoutMs: number;
   readonly log: Logging;
   readonly name: string;
   private readonly factory: (opts: TuyaDeviceOptions) => TuyaDevice;
@@ -84,10 +91,11 @@ export class TuyaLink extends EventEmitter<LinkEvents> implements Link {
   private reconnectTimer: NodeJS.Timeout | undefined;
   private pollTimer: NodeJS.Timeout | undefined;
 
-  constructor({ id, key, ip, port, version, pollInterval, log, name, factory }: LinkOptions) {
+  constructor({ id, key, ip, port, version, pollInterval, log, name, factory, handshakeTimeoutMs = 20_000 }: LinkOptions) {
     super();
     this.options = { id, key, ip, port, version };
     this.pollMs = Math.max(2, pollInterval) * 1000;
+    this.handshakeTimeoutMs = handshakeTimeoutMs;
     this.log = log;
     this.name = name;
     this.factory = factory ?? ((opts) => new TuyAPI(opts) as unknown as TuyaDevice);
@@ -116,14 +124,17 @@ export class TuyaLink extends EventEmitter<LinkEvents> implements Link {
     await this.device.set({ dps: dp, set: value });
   }
 
-  /** Asks for every datapoint now. */
+  /**
+   * Asks for every datapoint now. The answer arrives through the device's `data` event, which
+   * tuyapi emits before get() resolves with the same packet, so the resolved value is not used:
+   * forwarding it too would count every reading twice.
+   */
   async poll(): Promise<void> {
     if (!this.connected || !this.device) {
       return;
     }
     try {
-      const payload = await this.device.get({ schema: true });
-      this.#payload(payload);
+      await this.device.get({ schema: true });
     } catch (error) {
       this.log.debug(`[${this.name}] status read failed: ${errorText(error)}`);
     }
@@ -175,9 +186,9 @@ export class TuyaLink extends EventEmitter<LinkEvents> implements Link {
     const watchdog = setTimeout(() => {
       if (device === this.device && !this.connected) {
         this.connecting = false;
-        this.#lost('no handshake within 20 s, check the protocol version and local key');
+        this.#lost(`no handshake within ${this.handshakeTimeoutMs / 1000} s, check the protocol version and local key`);
       }
-    }, 20_000);
+    }, this.handshakeTimeoutMs);
     watchdog.unref();
     try {
       await device.connect();
@@ -233,6 +244,11 @@ export class TuyaLink extends EventEmitter<LinkEvents> implements Link {
       device.on('error', () => {}); // a late socket error must not become an uncaught exception
       try {
         device.disconnect();
+        // Before the handshake completes tuyapi's disconnect() does nothing, and it turned the
+        // socket timeout off when TCP connected: close the socket here, or a half-open connection
+        // keeps one of the breaker's few local slots while the next attempt starts.
+        device.client?.destroy();
+        device.connectPromise?.reject?.(new Error('connection abandoned'));
       } catch {
         // already closed
       }
