@@ -1,13 +1,31 @@
 // A stand-in SVP-688W for end-to-end runs: a TCP server speaking Tuya protocol 3.5 (session key
 // negotiation, AES-128-GCM frames) with the breaker's datapoints. Not shipped with the plugin.
 //
-//   node test/e2e/fakeBreaker.js <port> <localKey>
+//   npx tsx test/e2e/fakeBreaker.ts <port> <localKey>
 import crypto from 'node:crypto';
 import net from 'node:net';
+import { pathToFileURL } from 'node:url';
 
-const CMD = { NEG_START: 3, NEG_RES: 4, NEG_FINISH: 5, CONTROL: 7, STATUS: 8, HEART_BEAT: 9, DP_QUERY: 10, CONTROL_NEW: 13, DP_QUERY_NEW: 16, DP_REFRESH: 18 };
+const CMD = { NEG_START: 3, NEG_RES: 4, NEG_FINISH: 5, CONTROL: 7, STATUS: 8, HEART_BEAT: 9, DP_QUERY: 10, CONTROL_NEW: 13, DP_QUERY_NEW: 16, DP_REFRESH: 18 } as const;
 
-function phase(volts, amps, raw) {
+/** The breaker's datapoints, plus the simulated load in watts. */
+export interface FakeState {
+  1: number;
+  6: string;
+  9: number;
+  15: number;
+  16: boolean;
+  47: number;
+  watts: number;
+}
+
+export interface FakeBreaker {
+  port: number;
+  state: FakeState;
+  close(): void;
+}
+
+function phase(volts: number, amps: number, raw: number): string {
   const b = Buffer.alloc(8);
   b.writeUInt16BE(Math.round(volts * 10), 0);
   b.writeUIntBE(Math.round(amps * 1000), 2, 3);
@@ -15,10 +33,10 @@ function phase(volts, amps, raw) {
   return b.toString('base64');
 }
 
-export function startFakeBreaker({ port = 0, localKey, log = () => {} }) {
+export function startFakeBreaker({ port = 0, localKey, log = () => {} }: { port?: number; localKey: string; log?: (message: string) => void }): Promise<FakeBreaker> {
   const key = Buffer.from(localKey, 'utf8');
-  const state = { 1: 123456, 6: phase(230.1, 0, 0), 9: 0, 15: 0, 16: true, 47: 29, watts: 0 };
-  const sockets = new Set();
+  const state: FakeState = { 1: 123456, 6: phase(230.1, 0, 0), 9: 0, 15: 0, 16: true, 47: 29, watts: 0 };
+  const sockets = new Set<{ push: (dps: Record<string, unknown>) => void }>();
 
   const tick = setInterval(() => {
     // A load that changes every few seconds: 400-1600 W at about PF 0.95, sent at 0.1 W per unit.
@@ -34,13 +52,13 @@ export function startFakeBreaker({ port = 0, localKey, log = () => {} }) {
   }, 3000);
 
   const server = net.createServer((socket) => {
-    let sessionKey = null;
-    let clientNonce = null;
+    let sessionKey: Buffer | null = null;
+    let clientNonce: Buffer | null = null;
     const serverNonce = crypto.randomBytes(16);
     let buffer = Buffer.alloc(0);
     let seq = 1000;
 
-    const send = (cmd, seqN, plain) => {
+    const send = (cmd: number, seqN: number, plain: Buffer): void => {
       const header = Buffer.alloc(18);
       header.writeUInt32BE(0x6699, 0);
       header.writeUInt16BE(0, 4);
@@ -53,39 +71,44 @@ export function startFakeBreaker({ port = 0, localKey, log = () => {} }) {
       const body = Buffer.concat([c.update(plain), c.final()]);
       socket.write(Buffer.concat([header, iv, body, c.getAuthTag(), Buffer.from([0, 0, 0x99, 0x66])]));
     };
-    const json = (obj, withHeader) => {
+    const json = (obj: object, withHeader: boolean): Buffer => {
       const text = Buffer.from(JSON.stringify(obj));
       const head = withHeader ? Buffer.concat([Buffer.from('3.5'), Buffer.alloc(12)]) : Buffer.alloc(0);
       return Buffer.concat([Buffer.alloc(4), head, text]); // 4-byte return code 0
     };
     const ctx = {
-      push: (dps) => sessionKey && send(CMD.STATUS, ++seq, json({ protocol: 4, t: Math.floor(Date.now() / 1000), data: { dps } }, true)),
+      push: (dps: Record<string, unknown>): void => {
+        if (sessionKey) {
+          send(CMD.STATUS, ++seq, json({ protocol: 4, t: Math.floor(Date.now() / 1000), data: { dps } }, true));
+        }
+      },
     };
     sockets.add(ctx);
 
-    const handle = (cmd, seqN, plain) => {
+    const handle = (cmd: number, seqN: number, plain: Buffer): void => {
       if (cmd === CMD.NEG_START) {
         clientNonce = plain.subarray(0, 16);
         const mac = crypto.createHmac('sha256', key).update(clientNonce).digest();
         send(CMD.NEG_RES, seqN, Buffer.concat([Buffer.alloc(4), serverNonce, mac]));
       } else if (cmd === CMD.NEG_FINISH) {
         const expected = crypto.createHmac('sha256', key).update(serverNonce).digest();
-        if (!expected.equals(plain.subarray(0, 32))) {
+        if (!clientNonce || !expected.equals(plain.subarray(0, 32))) {
           log('handshake HMAC mismatch');
           socket.destroy();
           return;
         }
-        const xor = Buffer.from(clientNonce.map((b, i) => b ^ serverNonce[i]));
-        const c = crypto.createCipheriv('aes-128-gcm', key, clientNonce.subarray(0, 12));
+        const nonce = clientNonce;
+        const xor = Buffer.from(nonce.map((b, i) => b ^ serverNonce[i]!));
+        const c = crypto.createCipheriv('aes-128-gcm', key, nonce.subarray(0, 12));
         sessionKey = c.update(xor).subarray(0, 16);
         log('session established');
       } else if (cmd === CMD.HEART_BEAT) {
         send(CMD.HEART_BEAT, seqN, Buffer.alloc(4));
       } else if (cmd === CMD.DP_QUERY_NEW || cmd === CMD.DP_QUERY) {
-        const { watts, ...dps } = state;
+        const { watts: _watts, ...dps } = state;
         send(cmd, seqN, json({ dps }, false));
       } else if (cmd === CMD.CONTROL_NEW) {
-        const body = JSON.parse(plain.subarray(15).toString());
+        const body = JSON.parse(plain.subarray(15).toString()) as { data?: { dps?: Partial<FakeState> } };
         const dps = body.data?.dps ?? {};
         log(`control ${JSON.stringify(dps)}`);
         Object.assign(state, dps);
@@ -98,7 +121,7 @@ export function startFakeBreaker({ port = 0, localKey, log = () => {} }) {
       }
     };
 
-    socket.on('data', (chunk) => {
+    socket.on('data', (chunk: Buffer) => {
       buffer = Buffer.concat([buffer, chunk]);
       while (buffer.length >= 22) {
         if (buffer.readUInt32BE(0) !== 0x6699) {
@@ -124,7 +147,7 @@ export function startFakeBreaker({ port = 0, localKey, log = () => {} }) {
           d.setAuthTag(tag);
           handle(cmd, seqN, Buffer.concat([d.update(body), d.final()]));
         } catch (error) {
-          log(`decrypt failed for command ${cmd}: ${error.message}`);
+          log(`decrypt failed for command ${cmd}: ${(error as Error).message}`);
           socket.destroy();
           return;
         }
@@ -136,8 +159,9 @@ export function startFakeBreaker({ port = 0, localKey, log = () => {} }) {
 
   return new Promise((resolve) => {
     server.listen(port, '127.0.0.1', () => {
+      const address = server.address();
       resolve({
-        port: server.address().port,
+        port: typeof address === 'object' && address ? address.port : port,
         state,
         close: () => {
           clearInterval(tick);
@@ -148,7 +172,7 @@ export function startFakeBreaker({ port = 0, localKey, log = () => {} }) {
   });
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [port = '6668', localKey = '0123456789abcdef'] = process.argv.slice(2);
   const fake = await startFakeBreaker({ port: Number(port), localKey, log: (m) => console.log(`[fake] ${m}`) });
   console.log(`[fake] SVP-688W on 127.0.0.1:${fake.port}`);

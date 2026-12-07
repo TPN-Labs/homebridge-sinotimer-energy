@@ -1,7 +1,8 @@
+import type { API } from 'homebridge';
+
 import { SinotimerEnergyPlatform } from './src/platform.js';
 import { PLATFORM_NAME } from './src/settings.js';
 
-/** @param {import('homebridge').API} api */
-export default (api) => {
+export default (api: API): void => {
   api.registerPlatform(PLATFORM_NAME, SinotimerEnergyPlatform);
 };

@@ -38,7 +38,7 @@ test('power scale defaults to 0.1 W and keeps it for a 0.1 W device', () => {
 test('power scale switches to 1 W after four agreeing readings', () => {
   const s = new PowerScale('auto');
   const reading = { voltage: 230, current: 5, powerRaw: 1100 }; // 1100 W at 1 W/unit
-  const changes = [];
+  const changes: boolean[] = [];
   for (let i = 0; i < 4; i++) {
     changes.push(s.convert(reading).changed);
   }

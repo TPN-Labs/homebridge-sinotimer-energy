@@ -39,10 +39,10 @@ Use either:
 
 Both need a free Tuya IoT developer project linked to your Smart Life / Tuya app account. The key changes if you remove the breaker from the app and pair it again.
 
-Check the values before configuring Homebridge (close the Smart Life app first, since the breaker accepts few local connections):
+Check the values before configuring Homebridge (close the Smart Life app first, since the breaker accepts few local connections). Run this from the plugin's folder (`node_modules/homebridge-sinotimer-energy`), or from a checkout after `npm run build`:
 
 ```sh
-node tools/probe.js --id bfxxxxxxxxxxxxxxxxxx --key xxxxxxxxxxxxxxxx --ip 192.168.1.50 --seconds 30
+node dist/tools/probe.js --id bfxxxxxxxxxxxxxxxxxx --key xxxxxxxxxxxxxxxx --ip 192.168.1.50 --seconds 30
 ```
 
 It prints voltage, current, power and the total, and tells you which power unit the firmware uses.
@@ -105,13 +105,19 @@ The plugin is Matter-only, so **run it as a child bridge with Matter on**. In Ho
 
 ## Development
 
+The plugin is written in TypeScript (`index.ts`, `src/`, `tools/`) and compiled to `dist/`, which is what Homebridge loads and what the package ships.
+
 ```sh
 npm install
-npm test                       # unit tests (decoding, energy, config, platform against a mocked Matter API)
-node test/e2e/fakeBreaker.js 6668 0123456789abcdef   # a fake SVP-688W speaking Tuya 3.5
+npm run typecheck              # tsc over the sources and the tests
+npm run build                  # compile to dist/ (also runs on npm pack)
+npm test                       # unit tests, plus the Tuya link against a fake breaker
+npx tsx test/e2e/fakeBreaker.ts 6668 0123456789abcdef   # a fake SVP-688W speaking Tuya 3.5
 ```
 
 The fake breaker does the real 3.5 handshake (session key negotiation, AES‑GCM frames), so you can run Homebridge against it.
+
+Pull requests run the same type-check, build and tests on Node 20, 22 and 24. The PR title must follow Conventional Commits (`feat: …`, `fix(area): …`).
 
 Datapoint map from ConectLab EB104 (UNSTPB), which documents the SVP-688W (product `ykbbn1x28mqhkxmi`, category `dlq`) running locally. The Matter API patterns follow `homebridge-shelly-matter`.
 

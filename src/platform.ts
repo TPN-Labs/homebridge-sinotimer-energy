@@ -1,51 +1,56 @@
-import { Breaker } from './breaker.js';
-import { normalizeDevice } from './config.js';
+import type { API, Logging, MatterAccessory, PlatformConfig } from 'homebridge';
+
+import { Breaker, type BreakerTesting } from './breaker.js';
+import { type DeviceConfig, normalizeDevice } from './config.js';
 import { MIN_HOMEBRIDGE, PLATFORM_NAME, PLUGIN_NAME } from './settings.js';
+import { errorText } from './tuyaLink.js';
 
 /**
  * Matter-only platform: each configured breaker becomes a Matter On/Off Plug-in Unit with
  * electrical power and energy measurement, which Apple Home shows in its Energy view.
  */
 export class SinotimerEnergyPlatform {
+  readonly log: Logging;
+  readonly config: PlatformConfig;
+  readonly api: API;
+  private readonly testing: BreakerTesting;
+  /** Matter accessories restored from the cache. */
+  readonly cached = new Map<string, MatterAccessory>();
+  breakers: Breaker[] = [];
+
   /**
-   * @param {import('homebridge').Logging} log
-   * @param {import('homebridge').PlatformConfig} config
-   * @param {import('homebridge').API} api
-   * @param {object} [testing] linkFactory / now overrides
+   * @param testing linkFactory / now overrides
    */
-  constructor(log, config, api, testing = {}) {
+  constructor(log: Logging, config: PlatformConfig | undefined, api: API, testing: BreakerTesting = {}) {
     this.log = log;
-    this.config = config ?? {};
+    this.config = config ?? ({ platform: PLATFORM_NAME } as PlatformConfig);
     this.api = api;
     this.testing = testing;
-    /** @type {Map<string, object>} Matter accessories restored from the cache */
-    this.cached = new Map();
-    /** @type {Breaker[]} */
-    this.breakers = [];
 
     api.on('didFinishLaunching', () => {
-      this.launch().catch((error) => this.log.error(`Start failed: ${error?.stack ?? error}`));
+      this.launch().catch((error: unknown) => this.log.error(`Start failed: ${error instanceof Error ? error.stack : errorText(error)}`));
     });
     api.on('shutdown', () => {
       for (const breaker of this.breakers) {
-        breaker.persist();
+        void breaker.persist();
         breaker.stop();
       }
     });
   }
 
   /** Homebridge hands back each cached Matter accessory before didFinishLaunching. */
-  configureMatterAccessory(accessory) {
+  configureMatterAccessory(accessory: MatterAccessory): void {
     this.cached.set(accessory.UUID, accessory);
   }
 
-  async launch() {
+  async launch(): Promise<void> {
     const api = this.api;
     if (typeof api.versionGreaterOrEqual === 'function' && !api.versionGreaterOrEqual(MIN_HOMEBRIDGE)) {
       this.log.error(`Homebridge ${MIN_HOMEBRIDGE} or newer is needed (this is ${api.serverVersion}).`);
       return;
     }
-    if (!api.matter || (typeof api.isMatterEnabled === 'function' && !api.isMatterEnabled())) {
+    const matter = api.matter;
+    if (!matter || (typeof api.isMatterEnabled === 'function' && !api.isMatterEnabled())) {
       this.log.error(
         'Matter is not enabled on the bridge this plugin runs on. Run it as a child bridge with Matter on '
         + '(Homebridge UI > Plugins > this plugin > Child Bridge Config, or a "matter" block in "_bridge"). '
@@ -54,9 +59,10 @@ export class SinotimerEnergyPlatform {
       return;
     }
 
-    const devices = [];
-    const seen = new Set();
-    (Array.isArray(this.config.devices) ? this.config.devices : []).forEach((raw, index) => {
+    const devices: DeviceConfig[] = [];
+    const seen = new Set<string>();
+    const entries: unknown[] = Array.isArray(this.config.devices) ? this.config.devices : [];
+    entries.forEach((raw, index) => {
       const { device, errors } = normalizeDevice(raw, index);
       for (const error of errors) {
         this.log.error(error);
@@ -76,7 +82,7 @@ export class SinotimerEnergyPlatform {
     }
 
     this.breakers = devices.map((device) => {
-      const uuid = api.matter.uuid.generate(`${PLUGIN_NAME}:${device.id}`);
+      const uuid = matter.uuid.generate(`${PLUGIN_NAME}:${device.id}`);
       return new Breaker({ api, log: this.log, device, cached: this.cached.get(uuid), ...this.testing });
     });
 
@@ -84,14 +90,15 @@ export class SinotimerEnergyPlatform {
     const stale = [...this.cached.values()].filter((a) => !keep.has(a.UUID));
     if (stale.length) {
       this.log.info(`Removing ${stale.length} accessory(ies) no longer in the config.`);
-      await api.matter.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, stale.map((a) => ({ UUID: a.UUID })));
+      // Only the UUID is needed to unregister.
+      await matter.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, stale.map((a) => ({ UUID: a.UUID }) as MatterAccessory));
     }
 
     if (this.breakers.length === 0) {
       return;
     }
     // Every accessory is registered on every start: handlers can not be cached.
-    await api.matter.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, this.breakers.map((b) => b.accessory()));
+    await matter.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, this.breakers.map((b) => b.accessory() as MatterAccessory));
     for (const breaker of this.breakers) {
       breaker.start();
     }

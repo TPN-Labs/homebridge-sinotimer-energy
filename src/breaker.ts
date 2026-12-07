@@ -1,7 +1,10 @@
-import { decodeFault, decodePhase, PowerScale } from './decode.js';
-import { EnergyMeter } from './energyMeter.js';
+import type { API, ClusterStateMap, Logging, MatterAccessory, MatterAPI } from 'homebridge';
+
+import type { DeviceConfig } from './config.js';
+import { decodeFault, decodePhase, type PhaseReading, PowerScale } from './decode.js';
+import { EnergyMeter, type EnergySnapshot } from './energyMeter.js';
 import { PLUGIN_NAME } from './settings.js';
-import { TuyaLink } from './tuyaLink.js';
+import { type Dps, errorText, type Link, type LinkOptions, TuyaLink } from './tuyaLink.js';
 
 /** Matter wants energy events at a measured pace, not on every reading. */
 const ENERGY_PUSH_MS = 60_000;
@@ -12,21 +15,71 @@ const PERSIST_MS = 10 * 60_000;
 
 const TEMPERATURE_PART = 'temperature';
 
+/** What the plugin keeps in the accessory's context. */
+export interface BreakerContext {
+  deviceId: string;
+  energy?: EnergySnapshot;
+  powerScale?: number;
+  [key: string]: unknown;
+}
+
+/** Power reading in Matter units: mV, mA, mW. */
+interface PowerState {
+  voltage: number;
+  activeCurrent: number;
+  activePower: number;
+}
+
+const NO_POWER = { voltage: null, activeCurrent: null, activePower: null } as const;
+
+/** Overrides for tests. */
+export interface BreakerTesting {
+  linkFactory?: (opts: LinkOptions) => Link;
+  now?: () => number;
+}
+
+export interface BreakerDeps extends BreakerTesting {
+  api: API;
+  log: Logging;
+  /** Normalized device config (see config.ts). */
+  device: DeviceConfig;
+  /** The accessory restored from the cache, if any. */
+  cached?: MatterAccessory | undefined;
+}
+
 /**
  * One SVP-688W: its Matter accessory and its Tuya connection.
  */
 export class Breaker {
-  /**
-   * @param {object} deps
-   * @param {import('homebridge').API} deps.api
-   * @param {import('homebridge').Logging} deps.log
-   * @param {object} deps.device normalized device config (see config.js)
-   * @param {object} [deps.cached] the accessory restored from the cache, if any
-   * @param {(opts:object) => TuyaLink} [deps.linkFactory] for tests
-   * @param {() => number} [deps.now] for tests
-   */
-  constructor({ api, log, device, cached, linkFactory, now }) {
-    this.api = api;
+  readonly matter: MatterAPI;
+  readonly log: Logging;
+  readonly cfg: DeviceConfig;
+  readonly name: string;
+  readonly uuid: string;
+  readonly context: BreakerContext;
+  readonly meter: EnergyMeter;
+  readonly scale: PowerScale;
+  readonly link: Link;
+  private readonly now: () => number;
+
+  private on: boolean | null;
+  /** Last reading in mV, mA, mW. */
+  private power: PowerState | null = null;
+  private lastPowerPush = 0;
+  private powerTimer: NodeJS.Timeout | undefined;
+  private lastFault: number | null = null;
+  private lastTemperature: number | null = null;
+  private lastLeakage: number | null = null;
+  /** The last power reading sent, to skip identical ones. */
+  private pushedPower: PowerState | null = null;
+  private energySeen = false;
+  private stopping = false;
+  private timers: NodeJS.Timeout[] = [];
+
+  constructor({ api, log, device, cached, linkFactory, now }: BreakerDeps) {
+    if (!api.matter) {
+      throw new Error('Matter is not enabled on this bridge');
+    }
     this.matter = api.matter;
     this.log = log;
     this.cfg = device;
@@ -34,24 +87,15 @@ export class Breaker {
     this.now = now ?? Date.now;
     this.uuid = this.matter.uuid.generate(`${PLUGIN_NAME}:${device.id}`);
 
-    const context = cached?.context ?? {};
-    this.context = { deviceId: device.id, ...context };
+    const context = (cached?.context ?? {}) as Partial<BreakerContext>;
+    this.context = { ...context, deviceId: context.deviceId ?? device.id };
     this.meter = new EnergyMeter(context.energy, { maxGapMs: Math.max(120_000, device.pollInterval * 3000) });
     this.scale = new PowerScale(device.powerScale, context.powerScale);
 
-    this.on = typeof cached?.clusters?.onOff?.onOff === 'boolean' ? cached.clusters.onOff.onOff : null;
-    this.power = null; // last { voltage, activeCurrent, activePower } in mV, mA, mW
-    this.lastPowerPush = 0;
-    this.powerTimer = null;
-    this.lastFault = null;
-    this.lastTemperature = null;
-    this.lastLeakage = null;
-    this.pushedPower = null; // the last power reading sent, to skip identical ones
-    this.energySeen = false;
-    this.stopping = false;
-    this.timers = [];
+    const cachedOn = cached?.clusters?.onOff?.onOff;
+    this.on = typeof cachedOn === 'boolean' ? cachedOn : null;
 
-    const makeLink = linkFactory ?? ((opts) => new TuyaLink(opts));
+    const makeLink = linkFactory ?? ((opts: LinkOptions) => new TuyaLink(opts));
     this.link = makeLink({
       id: device.id,
       key: device.key,
@@ -65,9 +109,9 @@ export class Breaker {
   }
 
   /** The Matter accessory to register. */
-  accessory() {
+  accessory(): MatterAccessory<BreakerContext> {
     const T = this.matter.deviceTypes;
-    const accessory = {
+    const accessory: MatterAccessory<BreakerContext> = {
       UUID: this.uuid,
       displayName: this.name,
       // Apple Home shows live watts on outlets only, so the breaker is an On/Off Plug-in Unit.
@@ -79,7 +123,7 @@ export class Breaker {
       clusters: {
         onOff: { onOff: this.on ?? false },
         // Declaring these is what makes Homebridge add the electrical sensor clusters.
-        electricalPowerMeasurement: { voltage: null, activeCurrent: null, activePower: null },
+        electricalPowerMeasurement: { ...NO_POWER },
         electricalEnergyMeasurement: { cumulativeEnergyImported: null, periodicEnergyImported: null },
       },
       handlers: {
@@ -102,17 +146,17 @@ export class Breaker {
   }
 
   /** Call once the accessory is registered. */
-  start() {
+  start(): void {
     this.link.on('dps', (dps) => this.#onDps(dps));
     this.link.on('disconnected', () => this.#onOffline());
     this.#every(ENERGY_PUSH_MS, () => this.#pushEnergy());
-    this.#every(PERSIST_MS, () => this.persist());
+    this.#every(PERSIST_MS, () => void this.persist());
     // A restored accessory still holds the last run's readings: they are not current any more.
-    this.#update('electricalPowerMeasurement', { voltage: null, activeCurrent: null, activePower: null });
+    void this.#update('electricalPowerMeasurement', { ...NO_POWER });
     this.link.start();
   }
 
-  stop() {
+  stop(): void {
     this.stopping = true;
     for (const timer of this.timers) {
       clearInterval(timer);
@@ -123,17 +167,19 @@ export class Breaker {
   }
 
   /** Saves the energy counters with the accessory, so the total survives restarts. */
-  persist() {
+  persist(): Promise<void> {
     this.context.energy = this.meter.snapshot();
     if (this.scale.fixed === null && this.scale.settled) {
       this.context.powerScale = this.scale.wattsPerUnit;
     }
+    // Homebridge matches the accessory by UUID and takes the fields given; only the context changes here.
+    const update = { UUID: this.uuid, context: this.context } as Pick<MatterAccessory, 'UUID' | 'context'>;
     return this.matter
-      .updatePlatformAccessories([{ UUID: this.uuid, context: this.context }])
-      .catch((error) => this.log.debug(`[${this.name}] could not save state: ${error?.message ?? error}`));
+      .updatePlatformAccessories([update as MatterAccessory])
+      .catch((error: unknown) => this.log.debug(`[${this.name}] could not save state: ${errorText(error)}`));
   }
 
-  async #switch(value) {
+  async #switch(value: boolean): Promise<void> {
     const S = this.matter.status;
     if (!value && !this.cfg.allowTurnOff) {
       this.log.warn(`[${this.name}] turn-off request refused (allowTurnOff is false)`);
@@ -145,21 +191,25 @@ export class Breaker {
     try {
       await this.link.set(this.cfg.dps.switch, value);
     } catch (error) {
-      this.log.error(`[${this.name}] switching ${value ? 'on' : 'off'} failed: ${error?.message ?? error}`);
+      this.log.error(`[${this.name}] switching ${value ? 'on' : 'off'} failed: ${errorText(error)}`);
       throw new S.Failure('The breaker did not take the command');
     }
     this.on = value;
     this.log.info(`[${this.name}] switched ${value ? 'on' : 'off'}`);
   }
 
-  #onDps(dps) {
+  #onDps(dps: Dps): void {
     const dp = this.cfg.dps;
-    const has = (id) => id !== undefined && id !== null && Object.hasOwn(dps, String(id));
+    const has = (id: number): boolean => Object.hasOwn(dps, String(id));
+    const switchValue = dps[dp.switch];
+    const energy = dps[dp.energy];
+    const temperature = dps[dp.temperature];
+    const leakage = dps[dp.leakage];
 
-    if (has(dp.switch) && typeof dps[dp.switch] === 'boolean' && dps[dp.switch] !== this.on) {
-      this.on = dps[dp.switch];
+    if (has(dp.switch) && typeof switchValue === 'boolean' && switchValue !== this.on) {
+      this.on = switchValue;
       this.log.info(`[${this.name}] is ${this.on ? 'on' : 'off'}`);
-      this.#update('onOff', { onOff: this.on });
+      void this.#update('onOff', { onOff: this.on });
     }
 
     if (has(dp.phase)) {
@@ -171,14 +221,15 @@ export class Breaker {
       }
     }
 
-    if (has(dp.energy) && typeof dps[dp.energy] === 'number') {
+    if (has(dp.energy) && typeof energy === 'number') {
       const resetsBefore = this.meter.resets;
-      this.meter.observeDeviceTotal(Math.round(dps[dp.energy] * this.cfg.energyScale * 1_000_000), this.now());
+      this.meter.observeDeviceTotal(Math.round(energy * this.cfg.energyScale * 1_000_000), this.now());
       if (this.meter.resets !== resetsBefore) {
         this.log.info(`[${this.name}] the breaker's energy counter was cleared; the earlier total is kept`);
-        this.persist();
-        if (this.link.connected) {
-          this.#update('electricalEnergyMeasurement', { cumulativeEnergyImported: { energy: this.meter.cumulative() } });
+        void this.persist();
+        const cumulative = this.meter.cumulative();
+        if (this.link.connected && cumulative !== null) {
+          void this.#update('electricalEnergyMeasurement', { cumulativeEnergyImported: { energy: cumulative } });
         }
       }
       if (!this.energySeen) {
@@ -187,11 +238,11 @@ export class Breaker {
       }
     }
 
-    if (this.cfg.exposeTemperature && has(dp.temperature) && typeof dps[dp.temperature] === 'number') {
-      const measuredValue = Math.round(dps[dp.temperature] * 100);
+    if (this.cfg.exposeTemperature && has(dp.temperature) && typeof temperature === 'number') {
+      const measuredValue = Math.round(temperature * 100);
       if (measuredValue !== this.lastTemperature) {
         this.lastTemperature = measuredValue;
-        this.#update('temperatureMeasurement', { measuredValue }, TEMPERATURE_PART);
+        void this.#update('temperatureMeasurement', { measuredValue }, TEMPERATURE_PART);
       }
     }
 
@@ -207,17 +258,17 @@ export class Breaker {
       }
     }
 
-    if (has(dp.leakage) && typeof dps[dp.leakage] === 'number' && dps[dp.leakage] !== this.lastLeakage) {
-      this.lastLeakage = dps[dp.leakage];
+    if (has(dp.leakage) && typeof leakage === 'number' && leakage !== this.lastLeakage) {
+      this.lastLeakage = leakage;
       this.log.debug(`[${this.name}] leakage current ${this.lastLeakage} mA`);
     }
   }
 
-  #onPhase(phase) {
+  #onPhase(phase: PhaseReading): void {
     const { watts, changed } = this.scale.convert(phase);
     if (changed) {
       this.log.warn(`[${this.name}] power scale corrected to ${this.scale.wattsPerUnit} W per unit from voltage × current; set "powerScale" to fix it`);
-      this.persist();
+      void this.persist();
     }
     this.meter.observePower(watts, this.now());
     this.power = {
@@ -228,31 +279,33 @@ export class Breaker {
     this.#schedulePowerPush();
   }
 
-  #schedulePowerPush() {
+  #schedulePowerPush(): void {
     if (this.powerTimer) {
       return;
     }
     const wait = Math.max(0, this.lastPowerPush + POWER_PUSH_MS - this.now());
     this.powerTimer = setTimeout(() => {
-      this.powerTimer = null;
-      const same = this.pushedPower && this.power
-        && this.pushedPower.voltage === this.power.voltage
-        && this.pushedPower.activeCurrent === this.power.activeCurrent
-        && this.pushedPower.activePower === this.power.activePower;
-      if (this.power && !same) {
+      this.powerTimer = undefined;
+      const power = this.power;
+      const pushed = this.pushedPower;
+      const same = pushed !== null && power !== null
+        && pushed.voltage === power.voltage
+        && pushed.activeCurrent === power.activeCurrent
+        && pushed.activePower === power.activePower;
+      if (power && !same) {
         this.lastPowerPush = this.now();
-        this.pushedPower = this.power;
-        this.#update('electricalPowerMeasurement', this.power);
+        this.pushedPower = power;
+        void this.#update('electricalPowerMeasurement', power);
       }
     }, wait);
-    this.powerTimer.unref?.();
+    this.powerTimer.unref();
   }
 
-  #pushEnergy() {
+  #pushEnergy(): void {
     if (!this.link.connected) {
       return;
     }
-    const attributes = {};
+    const attributes: Partial<ClusterStateMap['electricalEnergyMeasurement']> = {};
     const cumulative = this.meter.cumulative();
     if (cumulative !== null) {
       attributes.cumulativeEnergyImported = { energy: cumulative };
@@ -262,32 +315,32 @@ export class Breaker {
       attributes.periodicEnergyImported = period;
     }
     if (Object.keys(attributes).length) {
-      this.#update('electricalEnergyMeasurement', attributes);
+      void this.#update('electricalEnergyMeasurement', attributes);
     }
   }
 
-  #onOffline() {
+  #onOffline(): void {
     this.meter.markGap();
     clearTimeout(this.powerTimer);
-    this.powerTimer = null;
+    this.powerTimer = undefined;
     this.power = null;
     this.pushedPower = null;
     if (this.stopping) {
       return; // shutting down: the platform saves once
     }
     // null is Matter's "no measurement available".
-    this.#update('electricalPowerMeasurement', { voltage: null, activeCurrent: null, activePower: null });
-    this.persist();
+    void this.#update('electricalPowerMeasurement', { ...NO_POWER });
+    void this.persist();
   }
 
-  #update(cluster, attributes, partId) {
+  #update<K extends keyof ClusterStateMap>(cluster: K, attributes: Partial<ClusterStateMap[K]>, partId?: string): Promise<void> {
     return Promise.resolve(this.matter.updateAccessoryState(this.uuid, cluster, attributes, partId))
-      .catch((error) => this.log.debug(`[${this.name}] ${cluster} update failed: ${error?.message ?? error}`));
+      .catch((error: unknown) => this.log.debug(`[${this.name}] ${cluster} update failed: ${errorText(error)}`));
   }
 
-  #every(ms, fn) {
+  #every(ms: number, fn: () => void): void {
     const timer = setInterval(fn, ms);
-    timer.unref?.();
+    timer.unref();
     this.timers.push(timer);
   }
 }

@@ -4,18 +4,20 @@
   "version": "0.1.0",
   "description": "SINOTIMER SVP-688W (and other Tuya dlq breakers) in Apple Home over Matter, with live power and energy in the Home app's Energy view. Local control, no cloud.",
   "type": "module",
-  "main": "index.js",
-  "exports": "./index.js",
+  "main": "dist/index.js",
+  "exports": "./dist/index.js",
   "files": [
-    "index.js",
-    "src",
-    "tools",
+    "dist",
     "config.schema.json",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test \"test/*.test.js\""
+    "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
+    "build": "npm run clean && tsc -p tsconfig.build.json",
+    "typecheck": "tsc",
+    "test": "tsx --test test/*.test.ts",
+    "prepack": "npm run build"
   },
   "engines": {
     "homebridge": "^2.3.0",
@@ -25,7 +27,10 @@
     "tuyapi": "^7.7.1"
   },
   "devDependencies": {
-    "homebridge": "^2.5.1"
+    "@types/node": "^20.19.43",
+    "homebridge": "^2.5.1",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
   },
   "keywords": [
     "homebridge-plugin",

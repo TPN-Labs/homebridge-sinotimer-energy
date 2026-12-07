@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { EnergyMeter } from '../src/energyMeter.js';
 
 const T0 = Date.UTC(2026, 11, 7, 12, 0, 0);
-const s = (sec) => T0 + sec * 1000;
+const s = (sec: number): number => T0 + sec * 1000;
 
 test('integrates power into the period (1 kW for one minute = 16.667 Wh)', () => {
   const m = new EnergyMeter();
@@ -12,12 +12,14 @@ test('integrates power into the period (1 kW for one minute = 16.667 Wh)', () =>
     m.observePower(1000, s(t));
   }
   const p = m.takePeriod(s(60));
+  assert.ok(p);
   assert.equal(p.energy, 16667);
   assert.equal(p.startTimestamp, T0 / 1000);
   assert.equal(p.endTimestamp, T0 / 1000 + 60);
   // The next period starts where this one ended.
   m.observePower(1000, s(90));
   const p2 = m.takePeriod(s(120));
+  assert.ok(p2);
   assert.equal(p2.startTimestamp, T0 / 1000 + 60);
   assert.equal(p2.energy, 16667 - 1, 'rounding remainder carried over');
 });
@@ -25,7 +27,7 @@ test('integrates power into the period (1 kW for one minute = 16.667 Wh)', () =>
 test('holds the last reading up to the end of the period', () => {
   const m = new EnergyMeter();
   m.observePower(600, s(0));
-  assert.equal(m.takePeriod(s(60)).energy, 10000); // 600 W x 60 s = 10 Wh
+  assert.equal(m.takePeriod(s(60))?.energy, 10000); // 600 W x 60 s = 10 Wh
 });
 
 test('does not integrate across a gap', () => {
@@ -35,7 +37,7 @@ test('does not integrate across a gap', () => {
   m.markGap();
   m.observePower(1000, s(300));
   const p = m.takePeriod(s(300));
-  assert.equal(p.energy, 2778); // only the first 10 s
+  assert.equal(p?.energy, 2778); // only the first 10 s
 });
 
 test('cumulative follows the device counter and survives a reset', () => {

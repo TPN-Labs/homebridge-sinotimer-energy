@@ -2,7 +2,7 @@
 // Checks a breaker before it goes into Homebridge: connects with the given id/key/ip/version,
 // prints the decoded readings for a while, and says which power scale fits.
 //
-//   node tools/probe.js --id bf... --key xxxxxxxxxxxxxxxx --ip 192.168.1.50 [--version 3.5] [--seconds 30]
+//   node dist/tools/probe.js --id bf... --key xxxxxxxxxxxxxxxx --ip 192.168.1.50 [--version 3.5] [--seconds 30]
 //
 // Close the Smart Life / Tuya app first: the breaker allows few local connections.
 import { parseArgs } from 'node:util';
@@ -11,6 +11,7 @@ import TuyAPI from 'tuyapi';
 
 import { decodeFault, decodePhase, PowerScale } from '../src/decode.js';
 import { DEFAULT_DPS } from '../src/settings.js';
+import { type Dps, errorText } from '../src/tuyaLink.js';
 
 const { values } = parseArgs({
   options: {
@@ -23,31 +24,36 @@ const { values } = parseArgs({
   },
 });
 if (!values.id || !values.key || !values.ip) {
-  console.error('Usage: node tools/probe.js --id <device id> --key <local key> --ip <address> [--version 3.5] [--seconds 30]');
+  console.error('Usage: node dist/tools/probe.js --id <device id> --key <local key> --ip <address> [--version 3.5] [--seconds 30]');
   process.exit(2);
 }
 
 const scale = new PowerScale('auto');
 const device = new TuyAPI({ id: values.id, key: values.key, ip: values.ip, port: Number(values.port), version: values.version });
-device.on('error', (e) => console.error('error:', e?.message ?? e));
+device.on('error', (e: unknown) => console.error('error:', errorText(e)));
 
-const show = (payload) => {
-  const dps = payload?.dps ?? payload?.data?.dps;
+const show = (payload: unknown): void => {
+  const p = payload as { dps?: Dps; data?: { dps?: Dps } } | null | undefined;
+  const dps = p?.dps ?? p?.data?.dps;
   if (!dps) {
     return;
   }
-  const parts = [];
+  const parts: string[] = [];
   if (DEFAULT_DPS.switch in dps) parts.push(`switch=${dps[DEFAULT_DPS.switch] ? 'on' : 'off'}`);
   if (DEFAULT_DPS.phase in dps) {
-    const p = decodePhase(dps[DEFAULT_DPS.phase]);
-    if (p) {
-      scale.observe(p);
-      parts.push(`${p.voltage.toFixed(1)} V`, `${p.current.toFixed(3)} A`, `power raw ${p.powerRaw} (= ${(p.powerRaw * 0.1).toFixed(1)} W at 0.1 W/unit, ${p.powerRaw} W at 1 W/unit)`);
+    const reading = decodePhase(dps[DEFAULT_DPS.phase]);
+    if (reading) {
+      scale.observe(reading);
+      parts.push(
+        `${reading.voltage.toFixed(1)} V`,
+        `${reading.current.toFixed(3)} A`,
+        `power raw ${reading.powerRaw} (= ${(reading.powerRaw * 0.1).toFixed(1)} W at 0.1 W/unit, ${reading.powerRaw} W at 1 W/unit)`,
+      );
     }
   }
-  if (DEFAULT_DPS.energy in dps) parts.push(`total ${(dps[DEFAULT_DPS.energy] * 0.01).toFixed(2)} kWh`);
-  if (DEFAULT_DPS.temperature in dps) parts.push(`${dps[DEFAULT_DPS.temperature]} °C`);
-  if (DEFAULT_DPS.leakage in dps) parts.push(`leakage ${dps[DEFAULT_DPS.leakage]} mA`);
+  if (DEFAULT_DPS.energy in dps) parts.push(`total ${(Number(dps[DEFAULT_DPS.energy]) * 0.01).toFixed(2)} kWh`);
+  if (DEFAULT_DPS.temperature in dps) parts.push(`${String(dps[DEFAULT_DPS.temperature])} °C`);
+  if (DEFAULT_DPS.leakage in dps) parts.push(`leakage ${String(dps[DEFAULT_DPS.leakage])} mA`);
   if (DEFAULT_DPS.fault in dps) parts.push(`fault 0x${(decodeFault(dps[DEFAULT_DPS.fault]) ?? 0).toString(16)}`);
   console.log(new Date().toLocaleTimeString(), parts.join(' | '), '\n   raw:', JSON.stringify(dps));
 };
@@ -58,7 +64,7 @@ try {
   await device.connect();
   console.log(`Connected (protocol ${values.version}). Reading for ${values.seconds} s; put some load on the circuit to check the power scale.`);
 } catch (error) {
-  console.error(`Could not connect: ${error?.message ?? error}. Check the IP, the local key and the protocol version (try 3.4 or 3.3).`);
+  console.error(`Could not connect: ${errorText(error)}. Check the IP, the local key and the protocol version (try 3.4 or 3.3).`);
   process.exit(1);
 }
 const timer = setInterval(() => device.get({ schema: true }).then(show).catch(() => {}), 5000);

@@ -13,36 +13,67 @@ const RESET_CONFIRMATIONS = 3;
 const RESET_CONFIRM_MS = 120_000;
 const MATTER_EPOCH_FLOOR_S = 946_684_800; // 2000-01-01, the earliest Matter epoch-s value
 
-const num = (v, fallback) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
+/** What is saved with the accessory so the total survives restarts. */
+export interface EnergySnapshot {
+  offset: number;
+  lastDevice: number | null;
+  integrated: number;
+  reported: number | null;
+}
+
+/** One periodic energy report, in mWh and Matter epoch seconds. */
+export interface EnergyPeriod {
+  energy: number;
+  startTimestamp: number;
+  endTimestamp: number;
+}
+
+interface Sample {
+  watts: number;
+  at: number;
+}
+
+function num(v: unknown, fallback: number): number;
+function num(v: unknown, fallback: null): number | null;
+function num(v: unknown, fallback: number | null): number | null {
+  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+}
 
 export class EnergyMeter {
+  offset: number;
+  lastDevice: number | null;
+  integrated: number;
+  reported: number | null;
+  readonly maxGapMs: number;
+  /** How many counter resets were seen in this run. */
+  resets = 0;
+  private periodMWh = 0;
+  private periodStart: number | null = null;
+  private lastSample: Sample | null = null;
+  private pendingReset: { since: number; count: number } | null = null;
+
   /**
-   * @param {object} [saved] snapshot() of an earlier run
-   * @param {object} [options]
-   * @param {number} [options.maxGapMs] longest gap between two power readings that is integrated
+   * @param saved snapshot() of an earlier run
+   * @param options.maxGapMs longest gap between two power readings that is integrated
    */
-  constructor(saved = {}, { maxGapMs = 120_000 } = {}) {
-    this.offset = num(saved?.offset, 0);
-    this.lastDevice = num(saved?.lastDevice, null);
-    this.integrated = num(saved?.integrated, 0);
-    this.reported = num(saved?.reported, null);
+  constructor(saved?: unknown, { maxGapMs = 120_000 }: { maxGapMs?: number } = {}) {
+    const s = saved && typeof saved === 'object' ? (saved as Record<string, unknown>) : {};
+    this.offset = num(s.offset, 0);
+    this.lastDevice = num(s.lastDevice, null);
+    this.integrated = num(s.integrated, 0);
+    this.reported = num(s.reported, null);
     this.maxGapMs = maxGapMs;
-    this.periodMWh = 0;
-    this.periodStart = null;
-    this.lastSample = null;
-    this.resets = 0;
-    this.pendingReset = null;
   }
 
   /**
-   * @param {number} mWh the breaker's counter, converted to mWh
-   * @param {number} [at] epoch ms of the reading
+   * @param mWh the breaker's counter, converted to mWh
+   * @param at epoch ms of the reading
    *
    * A counter that goes back is taken as cleared only when it stays back for at least
    * RESET_CONFIRMATIONS readings over RESET_CONFIRM_MS: some meters report 0 for a moment after a
    * power cut, and one status read can arrive as several events.
    */
-  observeDeviceTotal(mWh, at = Date.now()) {
+  observeDeviceTotal(mWh: number, at: number = Date.now()): void {
     if (!(typeof mWh === 'number' && mWh >= 0)) {
       return;
     }
@@ -62,10 +93,10 @@ export class EnergyMeter {
   }
 
   /**
-   * @param {number} watts active power
-   * @param {number} at epoch ms of the reading
+   * @param watts active power
+   * @param at epoch ms of the reading
    */
-  observePower(watts, at) {
+  observePower(watts: number, at: number): void {
     if (!(typeof watts === 'number' && watts >= 0)) {
       this.lastSample = null;
       return;
@@ -73,20 +104,21 @@ export class EnergyMeter {
     if (this.periodStart === null) {
       this.periodStart = at;
     }
-    if (this.#bridgeable(at)) {
-      this.#add(((this.lastSample.watts + watts) / 2) * ((at - this.lastSample.at) / HOUR_MS) * 1000);
+    const last = this.#bridgeable(at);
+    if (last) {
+      this.#add(((last.watts + watts) / 2) * ((at - last.at) / HOUR_MS) * 1000);
     }
     this.lastSample = { watts, at };
   }
 
   /** The device went away: the time until its next reading is not integrated. */
-  markGap() {
+  markGap(): void {
     this.lastSample = null;
   }
 
-  /** @returns {number|null} lifetime total in mWh, never lower than a value reported before */
-  cumulative() {
-    let base = null;
+  /** @returns lifetime total in mWh, never lower than a value reported before */
+  cumulative(): number | null {
+    let base: number | null = null;
     if (this.lastDevice !== null) {
       base = this.offset + this.lastDevice;
     } else if (this.integrated > 0 || this.lastSample !== null) {
@@ -101,16 +133,16 @@ export class EnergyMeter {
 
   /**
    * Closes the running period at `at` and opens the next one.
-   * @returns {{energy:number,startTimestamp:number,endTimestamp:number}|null}
    */
-  takePeriod(at) {
+  takePeriod(at: number): EnergyPeriod | null {
     if (this.periodStart === null) {
       return null;
     }
-    if (this.#bridgeable(at)) {
+    const last = this.#bridgeable(at);
+    if (last) {
       // Hold the last reading up to the end of the period.
-      this.#add(this.lastSample.watts * ((at - this.lastSample.at) / HOUR_MS) * 1000);
-      this.lastSample = { watts: this.lastSample.watts, at };
+      this.#add(last.watts * ((at - last.at) / HOUR_MS) * 1000);
+      this.lastSample = { watts: last.watts, at };
     }
     const startTimestamp = Math.max(Math.floor(this.periodStart / 1000), MATTER_EPOCH_FLOOR_S);
     const endTimestamp = Math.floor(at / 1000);
@@ -123,7 +155,7 @@ export class EnergyMeter {
     return { energy, startTimestamp, endTimestamp };
   }
 
-  snapshot() {
+  snapshot(): EnergySnapshot {
     return {
       offset: this.offset,
       lastDevice: this.lastDevice,
@@ -132,11 +164,13 @@ export class EnergyMeter {
     };
   }
 
-  #bridgeable(at) {
-    return this.lastSample !== null && at > this.lastSample.at && at - this.lastSample.at <= this.maxGapMs;
+  /** The last sample, if the time from it to `at` can be integrated. */
+  #bridgeable(at: number): Sample | null {
+    const last = this.lastSample;
+    return last !== null && at > last.at && at - last.at <= this.maxGapMs ? last : null;
   }
 
-  #add(mWh) {
+  #add(mWh: number): void {
     this.periodMWh += mWh;
     this.integrated += mWh;
   }

@@ -8,12 +8,18 @@
  *              1 W on several other dlq breakers), see PowerScale below.
  */
 
+/** One phase reading: volts, amps and raw power units. */
+export interface PhaseReading {
+  voltage: number;
+  current: number;
+  powerRaw: number;
+}
+
 /**
- * @param {string|Buffer|undefined|null} value raw phase datapoint
- * @returns {{voltage:number,current:number,powerRaw:number}|null} volts, amps, raw power units
+ * @param value raw phase datapoint (base64, hex or a Buffer)
  */
-export function decodePhase(value) {
-  let buf;
+export function decodePhase(value: unknown): PhaseReading | null {
+  let buf: Buffer;
   if (Buffer.isBuffer(value)) {
     buf = value;
   } else if (typeof value === 'string' && value.length > 0) {
@@ -36,9 +42,11 @@ const PF_MIN = 0.2;
 const PF_MAX = 1.1;
 /** Below this apparent power (VA) the reading says too little to judge the scale. */
 const MIN_APPARENT_VA = 50;
-const CANDIDATES = [0.1, 1];
+const CANDIDATES: readonly number[] = [0.1, 1];
 const WINDOW = 5;
 const NEEDED = 4;
+
+const isCandidate = (v: unknown): v is number => typeof v === 'number' && CANDIDATES.includes(v);
 
 /**
  * Works out how many watts one unit of the power field is worth.
@@ -49,30 +57,33 @@ const NEEDED = 4;
  * four agreeing votes out of the last five settle it. A fixed setting is never changed.
  */
 export class PowerScale {
+  readonly fixed: number | null;
+  wattsPerUnit: number;
+  settled: boolean;
+  private readonly votes: number[] = [];
+
   /**
-   * @param {'auto'|number|string} setting
-   * @param {number} [learned] scale settled on in an earlier run
+   * @param setting 'auto', or a fixed number of watts per unit
+   * @param learned scale settled on in an earlier run
    */
-  constructor(setting = 'auto', learned) {
-    const fixed = setting === 'auto' || setting === undefined ? null : Number(setting);
-    this.fixed = Number.isFinite(fixed) && fixed > 0 ? fixed : null;
-    this.wattsPerUnit = this.fixed ?? (CANDIDATES.includes(learned) ? learned : CANDIDATES[0]);
-    this.settled = this.fixed !== null || CANDIDATES.includes(learned);
-    this.votes = [];
+  constructor(setting: 'auto' | number | string = 'auto', learned?: unknown) {
+    const fixed = setting === 'auto' ? null : Number(setting);
+    this.fixed = fixed !== null && Number.isFinite(fixed) && fixed > 0 ? fixed : null;
+    this.wattsPerUnit = this.fixed ?? (isCandidate(learned) ? learned : CANDIDATES[0]!);
+    this.settled = this.fixed !== null || isCandidate(learned);
   }
 
   /**
    * Converts a reading to watts, learning the scale on the way.
-   * @param {{voltage:number,current:number,powerRaw:number}} phase
-   * @returns {{watts:number, changed:boolean}} changed: the scale was corrected by this reading
+   * @returns changed: the scale was corrected by this reading
    */
-  convert(phase) {
+  convert(phase: PhaseReading): { watts: number; changed: boolean } {
     const changed = this.settled ? false : this.observe(phase);
     return { watts: phase.powerRaw * this.wattsPerUnit, changed };
   }
 
-  /** @returns {boolean} whether the scale changed */
-  observe({ voltage, current, powerRaw }) {
+  /** @returns whether the scale changed */
+  observe({ voltage, current, powerRaw }: PhaseReading): boolean {
     const apparent = voltage * current;
     if (!(apparent >= MIN_APPARENT_VA) || !(powerRaw > 0)) {
       return false;
@@ -84,7 +95,7 @@ export class PowerScale {
     if (plausible.length !== 1) {
       return false;
     }
-    this.votes.push(plausible[0]);
+    this.votes.push(plausible[0]!);
     if (this.votes.length > WINDOW) {
       this.votes.shift();
     }
@@ -103,9 +114,8 @@ export class PowerScale {
 
 /**
  * The fault datapoint arrives as a number (bitmap) or, on some firmwares, as base64 bytes.
- * @returns {number|null}
  */
-export function decodeFault(value) {
+export function decodeFault(value: unknown): number | null {
   if (typeof value === 'number' && Number.isFinite(value)) {
     return value;
   }
