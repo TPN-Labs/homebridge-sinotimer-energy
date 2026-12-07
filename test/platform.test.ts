@@ -42,7 +42,7 @@ function fakeApi(): FakeApi {
   });
   api.matter = {
     uuid: { generate: (s: string) => `uuid:${s}` },
-    deviceTypes: { OnOffOutlet: 'OnOffOutlet', TemperatureSensor: 'TemperatureSensor' },
+    deviceTypes: { OnOffOutlet: 'OnOffOutlet', TemperatureSensor: 'TemperatureSensor', LightSensor: 'LightSensor' },
     status,
     registerPlatformAccessories: async (_plugin: string, _platform: string, accessories: MatterAccessory[]) => {
       api.registered.push(...accessories);
@@ -55,6 +55,13 @@ function fakeApi(): FakeApi {
     },
     updateAccessoryState: async (uuid: string, cluster: string, attributes: Record<string, unknown>, part?: string) => {
       api.updates.push({ uuid, cluster, attributes, part });
+      // Like Homebridge, keep the state on the registered accessory's (or part's) cluster objects.
+      const accessory = api.registered.find((a) => a.UUID === uuid);
+      const target = part ? accessory?.parts?.find((p) => p.id === part) : accessory;
+      const clusters = target?.clusters as Record<string, object> | undefined;
+      if (clusters) {
+        clusters[cluster] = { ...clusters[cluster], ...attributes };
+      }
     },
   };
   return api;
@@ -220,6 +227,51 @@ test('temperature part when asked for', async () => {
   assert.equal(api.updates.filter((u) => u.cluster === 'temperatureMeasurement').length, 1);
   const t = api.updates.find((u) => u.cluster === 'temperatureMeasurement');
   assert.deepEqual(t, { uuid: api.registered[0]?.UUID, cluster: 'temperatureMeasurement', attributes: { measuredValue: 3100 }, part: 'temperature' });
+  stopAll(platform);
+});
+
+test('reading sensors when asked for: Voltage (V), Current (A), Power (kW)', async () => {
+  const { api, platform, link } = await launch(config([{ ...device, exposeReadings: true }]));
+  const parts = api.registered[0]?.parts ?? [];
+  assert.deepEqual(parts.map((p) => [p.id, p.displayName, p.deviceType]), [
+    ['voltage', 'Voltage (V)', 'LightSensor'],
+    ['current', 'Current (A)', 'TemperatureSensor'],
+    ['power', 'Power (kW)', 'TemperatureSensor'],
+  ]);
+
+  link().emit('dps', { 6: phase(229.8, 4.2, 9300) }); // 930 W at the 0.1 W data-model unit
+  await new Promise((r) => setTimeout(r, 2100)); // pushed with the power reading
+  const last = (part: string) => api.updates.filter((u) => u.part === part).at(-1);
+  const lux = last('voltage');
+  assert.equal(lux?.cluster, 'illuminanceMeasurement');
+  // Matter illuminance is 10000 x log10(lux) + 1: one lux per volt.
+  const volts = 10 ** (((lux?.attributes.measuredValue as number) - 1) / 10000);
+  assert.ok(Math.abs(volts - 229.8) < 0.05, `voltage shown as ${volts} lux`);
+  assert.deepEqual(last('current'), { uuid: api.registered[0]?.UUID, cluster: 'temperatureMeasurement', attributes: { measuredValue: 420 }, part: 'current' });
+  assert.deepEqual(last('power'), { uuid: api.registered[0]?.UUID, cluster: 'temperatureMeasurement', attributes: { measuredValue: 93 }, part: 'power' });
+  // Homebridge keeps each part's state on its cluster objects: the parts must not share them.
+  const held = (id: string) => (parts.find((p) => p.id === id)?.clusters as { temperatureMeasurement?: { measuredValue: unknown } }).temperatureMeasurement?.measuredValue;
+  assert.equal(held('current'), 420);
+  assert.equal(held('power'), 93);
+
+  // The same reading again is not sent again.
+  const sent = api.updates.length;
+  link().emit('dps', { 6: phase(229.8, 4.2, 9300) });
+  await new Promise((r) => setTimeout(r, 2100));
+  assert.equal(api.updates.length, sent);
+
+  link().connected = false;
+  link().emit('disconnected');
+  await flush();
+  for (const part of ['voltage', 'current', 'power']) {
+    assert.deepEqual(last(part)?.attributes, { measuredValue: null }, `${part} cleared when offline`);
+  }
+  stopAll(platform);
+});
+
+test('reading sensors sit next to the temperature part', async () => {
+  const { api, platform } = await launch(config([{ ...device, exposeTemperature: true, exposeReadings: true }]));
+  assert.deepEqual(api.registered[0]?.parts?.map((p) => p.id), ['temperature', 'voltage', 'current', 'power']);
   stopAll(platform);
 });
 

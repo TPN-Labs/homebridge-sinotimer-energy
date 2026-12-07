@@ -23,6 +23,8 @@ export interface DeviceConfig {
   powerScale: 'auto' | number;
   allowTurnOff: boolean;
   exposeTemperature: boolean;
+  /** Voltage, current and power as extra sensors, since Apple Home shows only watts. */
+  exposeReadings: boolean;
   manufacturer: string;
   model: string;
   dps: DpMap;
@@ -108,6 +110,7 @@ export function normalizeDevice(input: unknown, index: number): NormalizeResult 
     powerScale,
     allowTurnOff: typeof raw.allowTurnOff === 'boolean' ? raw.allowTurnOff : DEVICE_DEFAULTS.allowTurnOff,
     exposeTemperature: raw.exposeTemperature === true,
+    exposeReadings: raw.exposeReadings === true,
     manufacturer: str(raw.manufacturer) || DEVICE_DEFAULTS.manufacturer,
     model: str(raw.model) || DEVICE_DEFAULTS.model,
     dps,
