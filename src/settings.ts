@@ -4,8 +4,13 @@ export const PLUGIN_NAME = 'homebridge-sinotimer-energy';
 /** Platform alias used in config.json and config.schema.json. */
 export const PLATFORM_NAME = 'SinotimerEnergy';
 
-/** Homebridge release whose Matter API carries the electrical measurement clusters and status errors. */
-export const MIN_HOMEBRIDGE = '2.3.0';
+/**
+ * Oldest Homebridge this plugin works with. 2.5.1 is the first release that treats a platform with
+ * only `configureMatterAccessory` as dynamic (older ones remove its cached accessories as orphans
+ * at every start) and whose `updatePlatformAccessories` takes only the fields given (older ones
+ * replace the whole accessory with the UUID-and-context object `persist()` sends).
+ */
+export const MIN_HOMEBRIDGE = '2.5.1';
 
 /** The datapoints the plugin reads or writes. */
 export type DpName = 'energy' | 'phase' | 'fault' | 'leakage' | 'switch' | 'temperature';

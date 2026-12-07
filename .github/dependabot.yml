@@ -17,7 +17,7 @@ updates:
       default-days: 7
     ignore:
       # Keep the Node.js types on the oldest Node line in package.json "engines", so the code
-      # can't use an API that Node 20 lacks. Raise it by hand when "engines" drops Node 20.
+      # can't use an API that Node 22 lacks. Raise it by hand when "engines" drops Node 22.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
 

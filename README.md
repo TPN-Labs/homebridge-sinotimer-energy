@@ -26,7 +26,7 @@ Existing plugins, checked in December 2026:
 
 ## Requirements
 
-- Homebridge **2.3 or later** (tested with 2.5.1), Node.js 20, 22 or 24.
+- Homebridge **2.5.1 or later**, Node.js 22.12+, 24 or 26 (what Homebridge 2.5.1 itself needs). Earlier 2.x releases drop the cached breakers, with their energy totals, at every restart.
 - An Apple home hub (Apple TV or HomePod) and iPhone on **iOS/tvOS 27+**. Watts show on the accessory tile, and energy feeds the home total. Per the author of `homebridge-shelly-matter`, Apple lists *bridged* accessories one by one under Energy › Power only from iOS 27.3.
 - The breaker's **device id**, **local key** and a **fixed IP** (set a DHCP reservation in your router).
 
@@ -117,7 +117,7 @@ npx tsx test/e2e/fakeBreaker.ts 6668 0123456789abcdef   # a fake SVP-688W speaki
 
 The fake breaker does the real 3.5 handshake (session key negotiation, AES‑GCM frames), so you can run Homebridge against it.
 
-Pull requests run the same type-check, build and tests on Node 20, 22 and 24. The PR title must follow Conventional Commits (`feat: …`, `fix(area): …`).
+Pull requests run the same type-check, build and tests on Node 22, 24 and 26. The PR title must follow Conventional Commits (`feat: …`, `fix(area): …`).
 
 Datapoint map from ConectLab EB104 (UNSTPB), which documents the SVP-688W (product `ykbbn1x28mqhkxmi`, category `dlq`) running locally. The Matter API patterns follow `homebridge-shelly-matter`.
 

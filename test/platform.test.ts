@@ -233,3 +233,18 @@ test('refuses to start without Matter', async () => {
   assert.equal(api.registered.length, 0);
   assert.match(errors[0] ?? '', /Matter is not enabled/);
 });
+
+test('refuses Homebridge older than 2.5.1', async () => {
+  const api = fakeApi();
+  const asked: string[] = [];
+  api.versionGreaterOrEqual = ((v: string) => {
+    asked.push(v);
+    return false;
+  }) as () => boolean;
+  const errors: string[] = [];
+  const errorLog = { ...log, error: (m: string) => errors.push(m) } as unknown as Logging;
+  await new SinotimerEnergyPlatform(errorLog, config([device]), asApi(api)).launch();
+  assert.deepEqual(asked, ['2.5.1']);
+  assert.equal(api.registered.length, 0);
+  assert.match(errors[0] ?? '', /Homebridge 2\.5\.1 or newer/);
+});
