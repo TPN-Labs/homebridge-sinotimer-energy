@@ -1,0 +1,57 @@
+name: "CI"
+
+# Pull request CI: type-checks, builds and runs `npm test` on every Node.js
+# line in package.json "engines" (20, 22, 24).
+#
+# The last job, "CI Gate", always runs and is the CI check the TPN-Labs
+# organization ruleset requires ("CI Gate / Result"). It fails if any test job
+# failed or was cancelled, so the per-version jobs never need to be required
+# one by one.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: ["main"]
+  merge_group:
+
+# Cancel in-progress runs for the same PR
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (Node ${{ matrix.node }})
+    runs-on: [self-hosted, hetzner]
+    container: node:${{ matrix.node }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["20", "22", "24"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+      - name: Run tests
+        run: npm test
+
+  gate:
+    name: CI Gate
+    if: always()
+    needs: [test]
+    uses: TPN-Labs/GitHub-Actions/.github/workflows/reusable-ci-gate.yml@main
+    with:
+      needs: ${{ toJSON(needs) }}

@@ -1,0 +1,21 @@
+name: "Semantic PRs"
+
+# Enforces Conventional Commit PR titles. Reports "title / Validate PR title",
+# which the TPN-Labs organization ruleset requires.
+#
+# pull_request_target runs the base branch's copy of this workflow, so it only
+# starts reporting on pull requests opened after it is on main.
+on:
+  pull_request_target:
+    types:
+      - opened
+      - edited
+      - synchronize
+      - reopened
+
+permissions:
+  contents: read
+
+jobs:
+  title:
+    uses: TPN-Labs/GitHub-Actions/.github/workflows/reusable-semantic-pr.yml@main
