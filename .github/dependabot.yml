@@ -1,0 +1,37 @@
+version: 2
+updates:
+  # Plugin dependencies (npm)
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 10
+    labels:
+      - "dependencies"
+    versioning-strategy: increase
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+    # Wait before opening update PRs to let fresh releases stabilize
+    cooldown:
+      default-days: 7
+    ignore:
+      # Keep the Node.js types on the oldest Node line in package.json "engines", so the code
+      # can't use an API that Node 20 lacks. Raise it by hand when "engines" drops Node 20.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+
+  # GitHub Actions
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "daily"
+    labels:
+      - "dependencies"
+      - "github-actions"
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+    # Wait before opening update PRs to let fresh releases stabilize
+    cooldown:
+      default-days: 7
