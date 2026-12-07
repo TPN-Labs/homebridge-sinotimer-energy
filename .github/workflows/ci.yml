@@ -1,0 +1,79 @@
+name: "CI"
+
+# Pull request CI: type-checks, builds and runs `npm test` on every Node.js
+# line in package.json "engines" (22, 24, 26).
+#
+# The last job always runs and reports "CI Gate / Result", the CI check the
+# TPN-Labs organization ruleset requires. It fails if any test job failed or
+# was cancelled, so the per-version jobs never need to be required one by one.
+#
+# This repository is public, so it can't call the shared workflows in the
+# private TPN-Labs/GitHub-Actions repository, and it must not run on the
+# self-hosted runners (a fork's pull request would run code on them). The jobs
+# below do what reusable-ci-gate.yml does, on GitHub-hosted runners.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: ["main"]
+  merge_group:
+
+# Cancel in-progress runs for the same PR
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22", "24", "26"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+      - name: Run tests
+        run: npm test
+
+  gate:
+    # The job name is the check name the ruleset requires.
+    name: CI Gate / Result
+    if: always()
+    needs: [test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check upstream job results
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Upstream results: $RESULTS"
+          for result in $RESULTS; do
+            case "$result" in
+              success|skipped) ;;
+              *) echo "::error::An upstream job ended with '$result'."; exit 1 ;;
+            esac
+          done
+          echo "All upstream jobs succeeded or were skipped."

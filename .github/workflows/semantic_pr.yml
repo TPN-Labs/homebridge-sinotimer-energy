@@ -1,0 +1,56 @@
+name: "Semantic PRs"
+
+# Enforces Conventional Commit PR titles and reports "title / Validate PR
+# title", which the TPN-Labs organization ruleset requires. Same rules as the
+# shared reusable-semantic-pr.yml, which this public repository can't call
+# (TPN-Labs/GitHub-Actions is private).
+#
+# pull_request_target runs the base branch's copy of this workflow, so it only
+# starts reporting on pull requests opened after it is on main. It never checks
+# out the PR's code, and the title is read from an env var, never interpolated
+# into the script.
+on:
+  pull_request_target:
+    types:
+      - opened
+      - edited
+      - synchronize
+      - reopened
+
+permissions:
+  contents: read
+
+jobs:
+  title:
+    # The job name is the check name the ruleset requires.
+    name: title / Validate PR title
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate PR title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PREFIXES: "fix|feat|ci|docs|chore|test|refactor|perf"
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "PR author: $PR_AUTHOR"
+          echo "PR title:  $PR_TITLE"
+
+          # <type>: <summary> or <type>(<area>): <summary>; <area> is lowercase
+          # letters, digits and hyphens. Dependabot may use any scope, e.g. chore(deps).
+          standard_re="^(${PREFIXES})(\([a-z0-9]+(-[a-z0-9]+)*\))?: .+"
+          dependabot_re="^(${PREFIXES})(\([^)]+\))?: .+"
+          re="$standard_re"
+          if [ "$PR_AUTHOR" = "dependabot[bot]" ]; then
+            re="$dependabot_re"
+          fi
+
+          if printf '%s' "$PR_TITLE" | grep -Eq "$re"; then
+            echo "PR title is valid."
+            exit 0
+          fi
+          echo "::error::PR title must be '<type>: <summary>' or '<type>(<area>): <summary>', where <type> is one of '${PREFIXES}' (e.g. 'fix: handle empty cart' or 'fix(api): handle empty cart'). Got: '$PR_TITLE'"
+          exit 1
