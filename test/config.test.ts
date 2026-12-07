@@ -13,6 +13,7 @@ test('fills in the defaults', () => {
   assert.equal(device.pollInterval, 10);
   assert.equal(device.powerScale, 'auto');
   assert.equal(device.allowTurnOff, true);
+  assert.equal(device.exposeReadings, false);
   assert.deepEqual(device.dps, { energy: 1, phase: 6, fault: 9, leakage: 15, switch: 16, temperature: 47 });
 });
 
@@ -24,8 +25,9 @@ test('reports missing id, short key, missing ip and bad version', () => {
 });
 
 test('takes schema strings and datapoint overrides', () => {
-  const { device } = normalizeDevice({ ...good, powerScale: '1', pollInterval: '1', allowTurnOff: false, dps: { switch: '1', energy: 17 } }, 0);
+  const { device } = normalizeDevice({ ...good, powerScale: '1', pollInterval: '1', allowTurnOff: false, exposeReadings: true, dps: { switch: '1', energy: 17 } }, 0);
   assert.ok(device);
+  assert.equal(device.exposeReadings, true);
   assert.equal(device.powerScale, 1);
   assert.equal(device.pollInterval, 2, 'clamped to the minimum');
   assert.equal(device.allowTurnOff, false);

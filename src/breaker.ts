@@ -1,4 +1,4 @@
-import type { API, ClusterStateMap, Logging, MatterAccessory, MatterAPI } from 'homebridge';
+import type { API, ClusterStateMap, Logging, MatterAccessory, MatterAccessoryPart, MatterAPI } from 'homebridge';
 
 import type { DeviceConfig } from './config.js';
 import { decodeFault, decodePhase, type PhaseReading, PowerScale } from './decode.js';
@@ -14,6 +14,24 @@ const POWER_PUSH_MS = 2_000;
 const PERSIST_MS = 10 * 60_000;
 
 const TEMPERATURE_PART = 'temperature';
+
+/**
+ * Apple Home has no tile for volts or amps, so with exposeReadings these parts carry them as
+ * sensors it does show: one lux per volt, and one degree per amp or per kilowatt.
+ */
+type ReadingPart = 'voltage' | 'current' | 'power';
+const READING_PARTS: readonly ReadingPart[] = ['voltage', 'current', 'power'];
+/** Matter illuminance is 10000 × log10(lux) + 1, at most 0xFFFE. */
+const MAX_ILLUMINANCE = 0xfffe;
+/** Amps and kilowatts go in 0.01 °C units, kept within 0–100 so Apple's temperature range takes them. */
+const MAX_READING_TEMPERATURE = 10_000;
+
+/** One lux per volt, in Matter's log scale (0 is "too low to measure"). */
+export function voltsToIlluminance(volts: number): number {
+  return volts >= 1 ? Math.min(MAX_ILLUMINANCE, Math.round(10_000 * Math.log10(volts) + 1)) : 0;
+}
+
+const hundredths = (value: number): number => Math.min(MAX_READING_TEMPERATURE, Math.max(0, Math.round(value * 100)));
 
 /** What the plugin keeps in the accessory's context. */
 export interface BreakerContext {
@@ -72,6 +90,8 @@ export class Breaker {
   private lastLeakage: number | null = null;
   /** The last power reading sent, to skip identical ones. */
   private pushedPower: PowerState | null = null;
+  /** The last value sent to each reading part (undefined: nothing sent yet). */
+  private readings: Record<ReadingPart, number | null | undefined> = { voltage: undefined, current: undefined, power: undefined };
   private energySeen = false;
   private stopping = false;
   private timers: NodeJS.Timeout[] = [];
@@ -134,13 +154,31 @@ export class Breaker {
         },
       },
     };
+    const parts: MatterAccessoryPart[] = [];
     if (this.cfg.exposeTemperature) {
-      accessory.parts = [{
+      parts.push({
         id: TEMPERATURE_PART,
         displayName: `${this.name} Temperature`,
         deviceType: T.TemperatureSensor,
         clusters: { temperatureMeasurement: { measuredValue: null, minMeasuredValue: -4000, maxMeasuredValue: 12500 } },
-      }];
+      });
+    }
+    if (this.cfg.exposeReadings) {
+      // A new object per part: Homebridge keeps each part's state on its cluster objects.
+      const asTemperature = () => ({ temperatureMeasurement: { measuredValue: null, minMeasuredValue: 0, maxMeasuredValue: MAX_READING_TEMPERATURE } });
+      parts.push(
+        {
+          id: 'voltage',
+          displayName: 'Voltage (V)',
+          deviceType: T.LightSensor,
+          clusters: { illuminanceMeasurement: { measuredValue: null, minMeasuredValue: 1, maxMeasuredValue: MAX_ILLUMINANCE } },
+        },
+        { id: 'current', displayName: 'Current (A)', deviceType: T.TemperatureSensor, clusters: asTemperature() },
+        { id: 'power', displayName: 'Power (kW)', deviceType: T.TemperatureSensor, clusters: asTemperature() },
+      );
+    }
+    if (parts.length) {
+      accessory.parts = parts;
     }
     return accessory;
   }
@@ -153,6 +191,7 @@ export class Breaker {
     this.#every(PERSIST_MS, () => void this.persist());
     // A restored accessory still holds the last run's readings: they are not current any more.
     void this.#update('electricalPowerMeasurement', { ...NO_POWER });
+    this.#pushReadings(null);
     this.link.start();
   }
 
@@ -296,9 +335,36 @@ export class Breaker {
         this.lastPowerPush = this.now();
         this.pushedPower = power;
         void this.#update('electricalPowerMeasurement', power);
+        this.#pushReadings(power);
       }
     }, wait);
     this.powerTimer.unref();
+  }
+
+  /** Sends each reading part's value when it changed; null (no measurement) when offline. */
+  #pushReadings(power: PowerState | null): void {
+    if (!this.cfg.exposeReadings) {
+      return;
+    }
+    const values: Record<ReadingPart, number | null> = power
+      ? {
+          voltage: voltsToIlluminance(power.voltage / 1000),
+          current: hundredths(power.activeCurrent / 1000), // A
+          power: hundredths(power.activePower / 1_000_000), // kW
+        }
+      : { voltage: null, current: null, power: null };
+    for (const part of READING_PARTS) {
+      const measuredValue = values[part];
+      if (measuredValue === this.readings[part]) {
+        continue;
+      }
+      this.readings[part] = measuredValue;
+      if (part === 'voltage') {
+        void this.#update('illuminanceMeasurement', { measuredValue }, part);
+      } else {
+        void this.#update('temperatureMeasurement', { measuredValue }, part);
+      }
+    }
   }
 
   #pushEnergy(): void {
@@ -330,6 +396,7 @@ export class Breaker {
     }
     // null is Matter's "no measurement available".
     void this.#update('electricalPowerMeasurement', { ...NO_POWER });
+    this.#pushReadings(null);
     void this.persist();
   }
 

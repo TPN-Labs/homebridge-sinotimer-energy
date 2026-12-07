@@ -1,7 +1,7 @@
 {
   "name": "homebridge-sinotimer-energy",
   "displayName": "Sinotimer Energy (Matter)",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "SINOTIMER SVP-688W (and other Tuya dlq breakers) in Apple Home over Matter, with live power and energy in the Home app's Energy view. Local control, no cloud.",
   "type": "module",
   "main": "dist/index.js",

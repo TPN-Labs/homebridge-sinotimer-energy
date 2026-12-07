@@ -5,12 +5,14 @@ name: "Semantic PRs"
 # shared reusable-semantic-pr.yml, which this public repository can't call
 # (TPN-Labs/GitHub-Actions is private).
 #
-# pull_request_target runs the base branch's copy of this workflow, so it only
-# starts reporting on pull requests opened after it is on main. It never checks
-# out the PR's code, and the title is read from an env var, never interpolated
-# into the script.
+# Runs on pull_request: GitHub blocks pull_request_target on public
+# repositories by default (startup failure, so the required check never
+# reported). pull_request runs the PR's own copy of this workflow, so a change
+# to it shows up in the diff, and the ruleset's review from someone other than
+# the last pusher catches it. It never checks out the PR's code, and the title
+# is read from an env var, never interpolated into the script.
 on:
-  pull_request_target:
+  pull_request:
     types:
       - opened
       - edited

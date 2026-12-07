@@ -59,6 +59,12 @@
               "type": "boolean",
               "default": false
             },
+            "exposeReadings": {
+              "title": "Show voltage, current and power as extra sensors",
+              "description": "Apple Home has no volt or amp tiles, so this adds three stand-in sensors: 'Voltage (V)' as a light sensor (1 lux = 1 V), 'Current (A)' and 'Power (kW)' as temperature sensors (1° = 1 A or 1 kW). Put them in a room of their own, or they skew that room's temperature and light.",
+              "type": "boolean",
+              "default": false
+            },
             "pollInterval": {
               "title": "Status read every (seconds)",
               "type": "integer",
@@ -122,6 +128,7 @@
         "devices[].protocolVersion",
         "devices[].allowTurnOff",
         "devices[].exposeTemperature",
+        "devices[].exposeReadings",
         {
           "type": "fieldset",
           "title": "Advanced",

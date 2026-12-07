@@ -44,6 +44,7 @@ export const DEVICE_DEFAULTS = Object.freeze({
   powerScale: 'auto' as const, // watts per unit of the power field in phase_a: 'auto', 0.1 or 1
   allowTurnOff: true,
   exposeTemperature: false,
+  exposeReadings: false,
   manufacturer: 'SINOTIMER',
   model: 'SVP-688W',
 });

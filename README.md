@@ -11,6 +11,7 @@ What Apple Home gets, per breaker:
 | Electrical Energy Measurement, cumulative | DP 1 `total_forward_energy` (0.01 kWh), never goes down |
 | Electrical Energy Measurement, periodic | power integrated per minute, which Apple uses to attribute energy to the device |
 | Temperature (optional) | DP 47, the breaker's internal temperature |
+| Voltage / current / power sensors (optional) | DP 6 `phase_a` again, as stand-in sensors (see `exposeReadings`) |
 
 Leakage current (DP 15) and the fault bitmap (DP 9) go to the Homebridge log. Matter has no cluster for them.
 
@@ -49,12 +50,12 @@ It prints voltage, current, power and the total, and tells you which power unit 
 
 ## Install
 
-Copy `homebridge-sinotimer-energy-0.1.0.tgz` to the Homebridge machine, then:
+Copy `homebridge-sinotimer-energy-0.2.0.tgz` to the Homebridge machine, then:
 
 - **Homebridge apt package / Raspberry Pi image** (Homebridge UI › Terminal):
-  `npm --prefix /var/lib/homebridge install ~/homebridge-sinotimer-energy-0.1.0.tgz`
-- **Docker** (`homebridge/homebridge`): `npm --prefix /homebridge install /homebridge/homebridge-sinotimer-energy-0.1.0.tgz`
-- **Global npm install**: `sudo npm install -g ./homebridge-sinotimer-energy-0.1.0.tgz`
+  `npm --prefix /var/lib/homebridge install ~/homebridge-sinotimer-energy-0.2.0.tgz`
+- **Docker** (`homebridge/homebridge`): `npm --prefix /homebridge install /homebridge/homebridge-sinotimer-energy-0.2.0.tgz`
+- **Global npm install**: `sudo npm install -g ./homebridge-sinotimer-energy-0.2.0.tgz`
 
 Restart Homebridge afterwards.
 
@@ -73,7 +74,8 @@ The plugin is Matter-only, so **run it as a child bridge with Matter on**. In Ho
       "ip": "192.168.1.50",
       "protocolVersion": "3.5",
       "allowTurnOff": true,
-      "exposeTemperature": false
+      "exposeTemperature": false,
+      "exposeReadings": false
     }
   ],
   "_bridge": {
@@ -91,6 +93,7 @@ The plugin is Matter-only, so **run it as a child bridge with Matter on**. In Ho
 | `protocolVersion` | `3.5` | The SVP-688W uses 3.5. |
 | `allowTurnOff` | `true` | Set `false` if the breaker feeds the router or the Homebridge host: a scene or "turn everything off" would cut their power. Turning on still works. |
 | `exposeTemperature` | `false` | Adds a temperature sensor for the breaker's internal temperature. |
+| `exposeReadings` | `false` | Apple Home sends voltage and current over Matter but shows neither, so this adds three stand-in sensors: **Voltage (V)** is a light sensor (1 lux = 1 V), **Current (A)** and **Power (kW)** are temperature sensors (1° = 1 A or 1 kW, kept within 0–100). Home treats them as real light and temperature readings, so put them in a room of their own and leave them out of climate automations. If your iPhone uses Fahrenheit, Home converts the degrees. |
 | `pollInterval` | `10` | Seconds between full status reads (the breaker also pushes changes). |
 | `powerScale` | `auto` | Watts per unit of the power field in `phase_a`. The SVP-688W data model says 0.1 W. With `auto` the plugin checks it against voltage × current under load and corrects it once, logging a warning. |
 | `energyScale` | `0.01` | kWh per unit of DP 1. |
