@@ -27,7 +27,7 @@
     "tuyapi": "^7.7.1"
   },
   "devDependencies": {
-    "@types/node": "^22.20.7",
+    "@types/node": "^22.20.8",
     "homebridge": "^2.5.1",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
