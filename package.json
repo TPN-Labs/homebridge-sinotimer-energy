@@ -30,7 +30,7 @@
     "@types/node": "^22.20.7",
     "homebridge": "^2.5.1",
     "tsx": "^4.23.15",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "keywords": [
     "homebridge-plugin",
